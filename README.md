@@ -4,13 +4,72 @@ Working sandbox isolation for Claude Code using hooks.
 
 ## The Problem
 
-Claude Code has a `sandbox` mode that's supposed to restrict file access, but **it doesn't work properly**:
+Claude Code has a `sandbox` mode that's supposed to restrict file access, but **it has critical flaws** that make it unusable for actual security:
 
-1. **Deny permissions are broken** - The `permissions.deny` setting in `.claude/settings.json` does NOT block Edit/Write tools. This is a confirmed bug ([GitHub #6631](https://github.com/anthropics/claude-code/issues/6631)).
+### Flaw 1: Deny Permissions Don't Block File Operations
 
-2. **Hooks actually work** - The `hooks.PreToolUse` system CAN block operations, but requires correct JSON output format.
+**What should happen:** In `.claude/settings.json`, you should be able to specify:
 
-3. **Git integration issues** - When sandbox is enabled, git operations may fail with "Operation not permitted" because the macOS sandbox runs at OS level with its own restrictions.
+```json
+{
+  "permissions": {
+    "deny": [
+      "Write(/home/**)",
+      "Edit(/etc/**)"
+    ]
+  }
+}
+```
+
+**What actually happens:** These deny rules are **completely ignored** for Edit/Write/NotebookEdit tools. The tool will happily write files to denied paths without any error or warning.
+
+**Evidence:** This is confirmed in [GitHub Issue #6631](https://github.com/anthropics/claude-code/issues/6631) - deny permissions work for some tools but not the file editing tools that matter most.
+
+**Why this matters:** This means you cannot use the built-in permission system to prevent Claude from modifying files outside your project directory. A buggy prompt or misunderstood instruction could lead to files being modified anywhere on your system.
+
+### Flaw 2: Wrong Hook Output Format in Documentation
+
+**What the docs say:** Early hook documentation showed:
+
+```json
+{"action": "block"}
+```
+
+**What actually works:** The correct format is:
+
+```json
+{
+  "permissionDecision": "deny",
+  "permissionDecisionReason": "Reason here"
+}
+```
+
+If you use the wrong format, Claude ignores the hook output and allows the operation anyway.
+
+**Why this matters:** This makes implementing hooks error-prone. Without the correct format, your security hook appears to run but silently fails to block anything.
+
+### Flaw 3: macOS Sandbox Restrictions Run at OS Level
+
+When you enable `"sandbox.enabled": true`, Claude uses macOS's native sandboxing (sandboxd). This runs at the kernel level and has its own allowlist that's separate from both:
+
+1. The `permissions.deny` rules (which don't work anyway)
+2. Your PreToolUse hooks (which run at application level)
+
+**Why this matters:** Even if your hook allows an operation, the macOS sandbox may block it at the OS level. This is why `git init` fails with "Operation not permitted" - git tries to write to `.git/` which the macOS sandbox hasn't explicitly allowed.
+
+**Workaround:** The script sets `"autoAllowBashIfSandboxed": true` to reduce conflicts, but some operations (like git init in fresh repos) may still fail.
+
+### Why Hooks Work When Deny Permissions Don't
+
+Hooks run **after** the permission check but **before** the tool executes. This means:
+
+1. Claude checks `permissions.allow` - passes because we allow `Edit(./**)`
+2. Claude calls our PreToolUse hook with the tool invocation details
+3. Our hook inspects the actual parameters (file path, command, etc.)
+4. Our hook returns `permissionDecision: "deny"` with a reason
+5. Claude **actually respects this** and blocks the operation
+
+The key insight: hooks receive the full tool invocation (including parameters), while permissions only see the tool name and pattern. This lets hooks make context-aware decisions.
 
 ## The Solution
 
