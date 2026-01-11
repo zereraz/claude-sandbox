@@ -1,0 +1,182 @@
+#!/bin/bash
+# claude-sandbox-init - Run with path to enable sandboxed Claude
+# Since deny permissions don't work for Read/Write/Edit, we use hooks instead
+
+TARGET_DIR="${1:-.}"
+
+# Convert to absolute path
+TARGET_DIR="$(realpath "$TARGET_DIR" 2>/dev/null || { cd "$TARGET_DIR" && pwd; })"
+
+# Bake in the absolute path for the hook
+HOOK_PROJECT_ROOT="$TARGET_DIR"
+
+mkdir -p "$TARGET_DIR/.claude/hooks"
+
+# Create the sandbox guard hook script
+cat > "$TARGET_DIR/.claude/hooks/sandbox-guard.py" << 'HOOK_EOF'
+#!/usr/bin/env python3
+"""
+Sandbox guard hook - Enforces project-level file access restrictions.
+Since Claude's deny permissions are broken for file operations, this hook
+provides actual enforcement.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+# Get the project root from environment variable set by settings.json
+if "HOOK_PROJECT_ROOT" in os.environ:
+    PROJECT_ROOT = Path(os.environ["HOOK_PROJECT_ROOT"])
+else:
+    # Fallback: read from the settings.json location
+    settings_file = Path(__file__).parent.parent / "settings.json"
+    PROJECT_ROOT = settings_file.parent
+
+# Allowed paths for Write/Edit operations
+ALLOWED_EDIT_ROOTS = [
+    PROJECT_ROOT,  # Current project
+]
+
+# Paths that bash commands can access
+ALLOWED_BASH_PATHS = [
+    str(PROJECT_ROOT),  # Project directory
+    str(Path.home() / ".claude" / "projects"),  # Session history
+    "/tmp",  # Temporary files
+    "/dev",  # Device files (stdout, stderr, etc.)
+]
+
+def is_subpath(path, parent):
+    """Check if path is within parent directory."""
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+def is_allowed_edit(file_path):
+    """Check if Edit/Write operation is allowed on this file."""
+    path = Path(file_path).resolve()
+
+    for allowed_root in ALLOWED_EDIT_ROOTS:
+        if is_subpath(path, allowed_root):
+            return True
+    return False
+
+def extract_paths_from_command(command):
+    """Extract potential file paths from a bash command."""
+    paths = []
+
+    # Match quoted paths (single and double quotes)
+    quoted_pattern = r'(["\'])([^\1]+?)\1'
+    for match in re.finditer(quoted_pattern, command):
+        paths.append(match.group(2))
+
+    # Match unquoted arguments that look like paths
+    parts = re.split(r'[|\s;&<>$`]', command)
+    for part in parts:
+        part = part.strip()
+        if part and not part.startswith('-') and ('/' in part or part.startswith('.')):
+            paths.append(part)
+
+    return paths
+
+def is_allowed_bash(command):
+    """Check if Bash command is allowed. Returns (allowed, reason)."""
+    paths = extract_paths_from_command(command)
+
+    for path in paths:
+        path_obj = Path(path).expanduser().resolve()
+
+        allowed = False
+        for allowed_path in ALLOWED_BASH_PATHS:
+            try:
+                path_obj.relative_to(allowed_path)
+                allowed = True
+                break
+            except ValueError:
+                pass
+
+        if not allowed:
+            return False, "Access outside project not allowed: " + str(path)
+
+    return True, ""
+
+def main():
+    try:
+        input_data = json.loads(sys.stdin.read())
+    except json.JSONDecodeError:
+        print(json.dumps({"permissionDecision": "allow"}))
+        sys.exit(0)
+
+    tool = input_data.get("tool", "")
+    params = input_data.get("parameters", {})
+
+    if tool in ["Edit", "Write", "NotebookEdit"]:
+        file_path = params.get("file_path") or params.get("notebook_path", "")
+        if file_path and not is_allowed_edit(file_path):
+            result = {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Edit/Write outside project not allowed: " + file_path
+            }
+            print(json.dumps(result))
+            sys.exit(0)
+
+    if tool == "Bash":
+        command = params.get("command", "")
+        allowed, reason = is_allowed_bash(command)
+        if not allowed:
+            result = {
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason
+            }
+            print(json.dumps(result))
+            sys.exit(0)
+
+    print(json.dumps({"permissionDecision": "allow"}))
+
+if __name__ == "__main__":
+    main()
+HOOK_EOF
+
+# Make the hook executable
+chmod +x "$TARGET_DIR/.claude/hooks/sandbox-guard.py"
+
+# Create settings.json with the hook
+cat > "$TARGET_DIR/.claude/settings.json" << EOF
+{
+  "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true,
+    "allowUnsandboxedCommands": false
+  },
+  "permissions": {
+    "allow": [
+      "Edit(./**)",
+      "Write(./**)",
+      "Read"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HOOK_PROJECT_ROOT=$HOOK_PROJECT_ROOT python3 .claude/hooks/sandbox-guard.py"
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "HOOK_PROJECT_ROOT": "$HOOK_PROJECT_ROOT"
+  }
+}
+EOF
+
+echo "✓ Created $TARGET_DIR/.claude/settings.json"
+echo "✓ Created $TARGET_DIR/.claude/hooks/sandbox-guard.py"
+echo "✓ Sandbox guard active - Edit/Write/Bash restricted to project directory"
