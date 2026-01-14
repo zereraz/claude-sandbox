@@ -115,9 +115,6 @@ To temporarily disable the sandbox guard:
 ```bash
 # Remove the hook from settings.json
 # Edit .claude/settings.json and remove the "hooks" section
-
-# Or disable sandbox entirely
-# Edit .claude/settings.json and set "sandbox.enabled" to false
 ```
 
 ## Re-enabling After Changes
@@ -128,14 +125,6 @@ claude-sandbox-init
 ```
 
 ## Troubleshooting
-
-### "Operation not permitted" with git
-
-If `git init` fails after enabling sandbox:
-
-1. Initialize git BEFORE running `claude-sandbox-init`
-2. Or disable sandbox temporarily, run git init, then re-enable
-3. Or use `git init` from outside Claude Code (in your terminal)
 
 ### Commands seem to hang
 
@@ -158,3 +147,11 @@ Check that the hook is registered in `.claude/settings.json`:
   }
 }
 ```
+
+### Hook not blocking operations
+
+Ensure the hook uses the correct JSON keys:
+- `tool_name` (not `tool`)
+- `tool_input` (not `parameters`)
+
+And uses exit code 2 for blocking (not JSON permission decisions).

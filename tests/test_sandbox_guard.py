@@ -113,32 +113,27 @@ class TestSandboxGuard:
         assert reason == ""
 
     def test_hook_format_allow(self):
-        """Test that hook returns correct format for allowed operations."""
+        """Test that hook exits 0 for allowed operations."""
         input_data = {
-            "tool": "Read",
-            "parameters": {"file_path": "/tmp/test-project/file.txt"}
+            "tool_name": "Read",
+            "tool_input": {"file_path": "/tmp/test-project/file.txt"}
         }
-        # Simulate stdin
         import io
         old_stdin = sys.stdin
         sys.stdin = io.StringIO(json.dumps(input_data))
 
         try:
-            # Capture stdout
-            import contextlib
-            f = io.StringIO()
-            with contextlib.redirect_stdout(f):
+            with pytest.raises(SystemExit) as exc_info:
                 self.sandbox_guard.main()
-            result = json.loads(f.getvalue())
-            assert result["permissionDecision"] == "allow"
+            assert exc_info.value.code == 0
         finally:
             sys.stdin = old_stdin
 
     def test_hook_format_deny_write(self):
-        """Test that hook denies write operations outside project."""
+        """Test that hook exits 2 for write operations outside project."""
         input_data = {
-            "tool": "Write",
-            "parameters": {"file_path": "/tmp/other-project/file.txt"}
+            "tool_name": "Write",
+            "tool_input": {"file_path": "/tmp/other-project/file.txt"}
         }
         import io
         old_stdin = sys.stdin
@@ -147,19 +142,19 @@ class TestSandboxGuard:
         try:
             import contextlib
             f = io.StringIO()
-            with contextlib.redirect_stdout(f):
-                self.sandbox_guard.main()
-            result = json.loads(f.getvalue())
-            assert result["permissionDecision"] == "deny"
-            assert "outside project not allowed" in result["permissionDecisionReason"]
+            with contextlib.redirect_stderr(f):
+                with pytest.raises(SystemExit) as exc_info:
+                    self.sandbox_guard.main()
+            assert exc_info.value.code == 2
+            assert "BLOCKED" in f.getvalue()
         finally:
             sys.stdin = old_stdin
 
     def test_hook_format_deny_bash(self):
-        """Test that hook denies bash operations outside project."""
+        """Test that hook exits 2 for bash operations outside project."""
         input_data = {
-            "tool": "Bash",
-            "parameters": {"command": "cat /etc/passwd"}
+            "tool_name": "Bash",
+            "tool_input": {"command": "cat /etc/passwd"}
         }
         import io
         old_stdin = sys.stdin
@@ -168,11 +163,11 @@ class TestSandboxGuard:
         try:
             import contextlib
             f = io.StringIO()
-            with contextlib.redirect_stdout(f):
-                self.sandbox_guard.main()
-            result = json.loads(f.getvalue())
-            assert result["permissionDecision"] == "deny"
-            assert "outside project not allowed" in result["permissionDecisionReason"]
+            with contextlib.redirect_stderr(f):
+                with pytest.raises(SystemExit) as exc_info:
+                    self.sandbox_guard.main()
+            assert exc_info.value.code == 2
+            assert "BLOCKED" in f.getvalue()
         finally:
             sys.stdin = old_stdin
 
