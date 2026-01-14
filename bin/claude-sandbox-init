@@ -107,7 +107,6 @@ def main():
     try:
         input_data = json.loads(sys.stdin.read())
     except json.JSONDecodeError:
-        print(json.dumps({"permissionDecision": "allow"}))
         sys.exit(0)
 
     tool = input_data.get("tool", "")
@@ -116,25 +115,17 @@ def main():
     if tool in ["Edit", "Write", "NotebookEdit"]:
         file_path = params.get("file_path") or params.get("notebook_path", "")
         if file_path and not is_allowed_edit(file_path):
-            result = {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Edit/Write outside project not allowed: " + file_path
-            }
-            print(json.dumps(result))
-            sys.exit(0)
+            print("BLOCKED: Edit/Write outside project not allowed: " + file_path, file=sys.stderr)
+            sys.exit(2)
 
     if tool == "Bash":
         command = params.get("command", "")
         allowed, reason = is_allowed_bash(command)
         if not allowed:
-            result = {
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason
-            }
-            print(json.dumps(result))
-            sys.exit(0)
+            print("BLOCKED: " + reason, file=sys.stderr)
+            sys.exit(2)
 
-    print(json.dumps({"permissionDecision": "allow"}))
+    sys.exit(0)
 
 if __name__ == "__main__":
     main()
@@ -146,18 +137,12 @@ chmod +x "$TARGET_DIR/.claude/hooks/sandbox-guard.py"
 # Create settings.json with the hook
 cat > "$TARGET_DIR/.claude/settings.json" << EOF
 {
-  "sandbox": {
-    "enabled": true,
-    "autoAllowBashIfSandboxed": true,
-    "allowUnsandboxedCommands": false
-  },
   "permissions": {
     "allow": [
-      "Edit(./**)",
-      "Edit($HOOK_PROJECT_ROOT/**)",
-      "Write(./**)",
-      "Write($HOOK_PROJECT_ROOT/**)",
+      "Edit",
+      "Write",
       "Read",
+      "Bash",
       "Glob(*)",
       "Grep(*)",
       "WebSearch"
