@@ -1,0 +1,374 @@
+#!/bin/bash
+# claude-sandbox - Lightweight sandbox for Claude Code
+# Usage: claude-sandbox <command> [path]
+#   init   [path]  - Initialize sandbox in project
+#   check  [path]  - Analyze settings and show conflicts
+#   status [path]  - Quick health check
+
+set -e
+
+VERSION="0.2.0"
+GLOBAL_SETTINGS="$HOME/.claude/settings.json"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
+
+print_box() {
+    local title="$1"
+    echo ""
+    echo "┌─────────────────────────────────────────────────────────┐"
+    printf "│ %-55s │\n" "$title"
+    echo "├─────────────────────────────────────────────────────────┤"
+}
+
+print_box_end() {
+    echo "└─────────────────────────────────────────────────────────┘"
+}
+
+print_row() {
+    printf "│ %-55s │\n" "$1"
+}
+
+# ============================================================================
+# INIT COMMAND
+# ============================================================================
+cmd_init() {
+    local TARGET_DIR="${1:-.}"
+
+    # Convert to absolute path
+    TARGET_DIR="$(realpath "$TARGET_DIR" 2>/dev/null || { cd "$TARGET_DIR" && pwd; })"
+    HOOK_PROJECT_ROOT="$TARGET_DIR"
+
+    mkdir -p "$TARGET_DIR/.claude/hooks"
+
+    # Create the sandbox guard hook script
+    cat > "$TARGET_DIR/.claude/hooks/sandbox-guard.py" << 'HOOK_EOF'
+#!/usr/bin/env python3
+"""
+Sandbox guard hook - Enforces project-level file access restrictions.
+Uses exit code 2 for hard blocks that work even with --dangerously-skip-permissions.
+"""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+# Get the project root from environment variable
+if "HOOK_PROJECT_ROOT" in os.environ:
+    PROJECT_ROOT = Path(os.environ["HOOK_PROJECT_ROOT"])
+else:
+    settings_file = Path(__file__).parent.parent / "settings.json"
+    PROJECT_ROOT = settings_file.parent.parent
+
+ALLOWED_EDIT_ROOTS = [PROJECT_ROOT]
+
+ALLOWED_BASH_PATHS = [
+    str(PROJECT_ROOT),
+    str(Path.home() / ".claude" / "projects"),
+    "/tmp",
+    "/dev",
+]
+
+def is_subpath(path, parent):
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+def is_allowed_edit(file_path):
+    path = Path(file_path).resolve()
+    for allowed_root in ALLOWED_EDIT_ROOTS:
+        if is_subpath(path, allowed_root):
+            return True
+    return False
+
+def extract_paths_from_command(command):
+    paths = []
+    quoted_pattern = r'(["\'])([^\1]+?)\1'
+    for match in re.finditer(quoted_pattern, command):
+        paths.append(match.group(2))
+    parts = re.split(r'[|\s;&<>$`]', command)
+    for part in parts:
+        part = part.strip()
+        if part and not part.startswith('-') and ('/' in part or part.startswith('.')):
+            paths.append(part)
+    return paths
+
+def is_allowed_bash(command):
+    paths = extract_paths_from_command(command)
+    for path in paths:
+        path_obj = Path(path).expanduser().resolve()
+        allowed = False
+        for allowed_path in ALLOWED_BASH_PATHS:
+            try:
+                path_obj.relative_to(allowed_path)
+                allowed = True
+                break
+            except ValueError:
+                pass
+        if not allowed:
+            return False, "Access outside project not allowed: " + str(path)
+    return True, ""
+
+def main():
+    try:
+        input_data = json.loads(sys.stdin.read())
+    except json.JSONDecodeError:
+        sys.exit(0)
+
+    tool = input_data.get("tool_name", "")
+    params = input_data.get("tool_input", {})
+
+    if tool in ["Edit", "Write", "NotebookEdit"]:
+        file_path = params.get("file_path") or params.get("notebook_path", "")
+        if file_path and not is_allowed_edit(file_path):
+            print("BLOCKED: Edit/Write outside project not allowed: " + file_path, file=sys.stderr)
+            sys.exit(2)
+
+    if tool == "Bash":
+        command = params.get("command", "")
+        allowed, reason = is_allowed_bash(command)
+        if not allowed:
+            print("BLOCKED: " + reason, file=sys.stderr)
+            sys.exit(2)
+
+    sys.exit(0)
+
+if __name__ == "__main__":
+    main()
+HOOK_EOF
+
+    chmod +x "$TARGET_DIR/.claude/hooks/sandbox-guard.py"
+
+    # Create settings.json
+    cat > "$TARGET_DIR/.claude/settings.json" << EOF
+{
+  "permissions": {
+    "allow": [
+      "Edit",
+      "Write",
+      "Read",
+      "Bash",
+      "Glob(*)",
+      "Grep(*)",
+      "WebSearch"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "HOOK_PROJECT_ROOT=$HOOK_PROJECT_ROOT python3 .claude/hooks/sandbox-guard.py"
+          }
+        ]
+      }
+    ]
+  },
+  "env": {
+    "HOOK_PROJECT_ROOT": "$HOOK_PROJECT_ROOT"
+  }
+}
+EOF
+
+    echo -e "${GREEN}✓${NC} Created $TARGET_DIR/.claude/settings.json"
+    echo -e "${GREEN}✓${NC} Created $TARGET_DIR/.claude/hooks/sandbox-guard.py"
+    echo -e "${GREEN}✓${NC} Sandbox guard active - Edit/Write/Bash restricted to project"
+}
+
+# ============================================================================
+# CHECK COMMAND
+# ============================================================================
+cmd_check() {
+    local TARGET_DIR="${1:-.}"
+    TARGET_DIR="$(realpath "$TARGET_DIR" 2>/dev/null || { cd "$TARGET_DIR" && pwd; })"
+
+    local PROJECT_SETTINGS="$TARGET_DIR/.claude/settings.json"
+    local LOCAL_SETTINGS="$TARGET_DIR/.claude/settings.local.json"
+    local HOOK_SCRIPT="$TARGET_DIR/.claude/hooks/sandbox-guard.py"
+
+    print_box "Claude Sandbox Analysis v$VERSION"
+
+    # Check files exist
+    print_row "Settings Files:"
+    if [[ -f "$GLOBAL_SETTINGS" ]]; then
+        print_row "  ${GREEN}✓${NC} Global:  ~/.claude/settings.json"
+    else
+        print_row "  ${YELLOW}○${NC} Global:  not found"
+    fi
+
+    if [[ -f "$PROJECT_SETTINGS" ]]; then
+        print_row "  ${GREEN}✓${NC} Project: .claude/settings.json"
+    else
+        print_row "  ${RED}✗${NC} Project: not found (run 'claude-sandbox init')"
+    fi
+
+    if [[ -f "$LOCAL_SETTINGS" ]]; then
+        print_row "  ${YELLOW}!${NC} Local:   .claude/settings.local.json (overrides project)"
+    fi
+
+    if [[ -f "$HOOK_SCRIPT" ]]; then
+        print_row "  ${GREEN}✓${NC} Hook:    .claude/hooks/sandbox-guard.py"
+    else
+        print_row "  ${RED}✗${NC} Hook:    not found"
+    fi
+
+    echo "├─────────────────────────────────────────────────────────┤"
+
+    # Check for conflicts
+    print_row "Conflict Analysis:"
+
+    local has_conflicts=0
+
+    # Check if global settings override hooks
+    if [[ -f "$GLOBAL_SETTINGS" ]]; then
+        if grep -q '"hooks"' "$GLOBAL_SETTINGS" 2>/dev/null; then
+            print_row "  ${YELLOW}⚠${NC}  Global has hooks - may conflict with project"
+            has_conflicts=1
+        fi
+        if grep -q '"deny"' "$GLOBAL_SETTINGS" 2>/dev/null; then
+            print_row "  ${YELLOW}⚠${NC}  Global has deny rules (these don't work for Edit/Write)"
+        fi
+    fi
+
+    # Check if local settings override project
+    if [[ -f "$LOCAL_SETTINGS" ]]; then
+        if grep -q '"hooks"' "$LOCAL_SETTINGS" 2>/dev/null; then
+            print_row "  ${YELLOW}⚠${NC}  Local overrides project hooks"
+            has_conflicts=1
+        fi
+        if grep -q '"permissions"' "$LOCAL_SETTINGS" 2>/dev/null; then
+            print_row "  ${YELLOW}⚠${NC}  Local overrides project permissions"
+            has_conflicts=1
+        fi
+    fi
+
+    if [[ $has_conflicts -eq 0 ]]; then
+        print_row "  ${GREEN}✓${NC} No conflicts detected"
+    fi
+
+    echo "├─────────────────────────────────────────────────────────┤"
+
+    # Show guarantees
+    print_row "Guarantees (exit code 2 blocks):"
+    if [[ -f "$HOOK_SCRIPT" ]]; then
+        local project_root=$(grep -o 'HOOK_PROJECT_ROOT=[^"]*' "$PROJECT_SETTINGS" 2>/dev/null | head -1 | cut -d= -f2 | tr -d '"' || echo "$TARGET_DIR")
+        print_row "  ${GREEN}✓${NC} Edit/Write blocked outside: $project_root"
+        print_row "  ${GREEN}✓${NC} Bash paths restricted to: project, /tmp, /dev"
+    else
+        print_row "  ${RED}✗${NC} No guarantees - hook not installed"
+    fi
+
+    echo "├─────────────────────────────────────────────────────────┤"
+
+    # Show warnings
+    print_row "Warnings:"
+    print_row "  ${YELLOW}○${NC} Read operations: unrestricted (can read any file)"
+    print_row "  ${YELLOW}○${NC} Bash regex: may miss \$(cmd) or backtick paths"
+    print_row "  ${YELLOW}○${NC} Network: not controlled by this sandbox"
+
+    print_box_end
+
+    # Settings hierarchy reminder
+    echo ""
+    echo "Settings Priority (highest to lowest):"
+    echo "  1. .claude/settings.local.json  (not committed)"
+    echo "  2. .claude/settings.json        (project)"
+    echo "  3. ~/.claude/settings.json      (global)"
+}
+
+# ============================================================================
+# STATUS COMMAND
+# ============================================================================
+cmd_status() {
+    local TARGET_DIR="${1:-.}"
+    TARGET_DIR="$(realpath "$TARGET_DIR" 2>/dev/null || { cd "$TARGET_DIR" && pwd; })"
+
+    local PROJECT_SETTINGS="$TARGET_DIR/.claude/settings.json"
+    local HOOK_SCRIPT="$TARGET_DIR/.claude/hooks/sandbox-guard.py"
+
+    echo -n "Sandbox status: "
+
+    if [[ ! -f "$PROJECT_SETTINGS" ]]; then
+        echo -e "${RED}NOT INSTALLED${NC}"
+        echo "Run: claude-sandbox init"
+        exit 1
+    fi
+
+    if [[ ! -f "$HOOK_SCRIPT" ]]; then
+        echo -e "${RED}BROKEN${NC} (hook missing)"
+        echo "Run: claude-sandbox init"
+        exit 1
+    fi
+
+    # Check hook is registered
+    if ! grep -q "sandbox-guard.py" "$PROJECT_SETTINGS" 2>/dev/null; then
+        echo -e "${YELLOW}MISCONFIGURED${NC} (hook not registered)"
+        echo "Run: claude-sandbox init"
+        exit 1
+    fi
+
+    # Check for overrides
+    if [[ -f "$TARGET_DIR/.claude/settings.local.json" ]]; then
+        if grep -q '"hooks"' "$TARGET_DIR/.claude/settings.local.json" 2>/dev/null; then
+            echo -e "${YELLOW}OVERRIDDEN${NC} (local settings)"
+            echo "Check: claude-sandbox check"
+            exit 1
+        fi
+    fi
+
+    echo -e "${GREEN}ACTIVE${NC}"
+    echo "Protected: $TARGET_DIR"
+}
+
+# ============================================================================
+# MAIN
+# ============================================================================
+cmd_help() {
+    echo "claude-sandbox v$VERSION - Lightweight sandbox for Claude Code"
+    echo ""
+    echo "Usage: claude-sandbox <command> [path]"
+    echo ""
+    echo "Commands:"
+    echo "  init   [path]  Initialize sandbox in project (default: current dir)"
+    echo "  check  [path]  Analyze settings, show conflicts and guarantees"
+    echo "  status [path]  Quick health check"
+    echo "  help           Show this help"
+    echo ""
+    echo "Examples:"
+    echo "  claude-sandbox init              # Setup in current directory"
+    echo "  claude-sandbox init ~/myproject  # Setup in specific directory"
+    echo "  claude-sandbox check             # Analyze current directory"
+    echo "  claude-sandbox status            # Quick status check"
+}
+
+case "${1:-help}" in
+    init)
+        cmd_init "${2:-.}"
+        ;;
+    check)
+        cmd_check "${2:-.}"
+        ;;
+    status)
+        cmd_status "${2:-.}"
+        ;;
+    help|--help|-h)
+        cmd_help
+        ;;
+    version|--version|-v)
+        echo "claude-sandbox v$VERSION"
+        ;;
+    *)
+        echo "Unknown command: $1"
+        echo "Run 'claude-sandbox help' for usage"
+        exit 1
+        ;;
+esac

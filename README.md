@@ -64,13 +64,28 @@ export PATH="$PATH:$HOME/Code/Zereraz/claude-sandbox/bin"
 
 ```bash
 # Initialize sandbox for a new project
-claude-sandbox-init /path/to/project
+claude-sandbox init /path/to/project
 
 # Or for current directory
-claude-sandbox-init
+claude-sandbox init
+
+# Analyze settings and check for conflicts
+claude-sandbox check
+
+# Quick health check
+claude-sandbox status
 ```
 
-This creates:
+### Commands
+
+| Command | Description |
+|---------|-------------|
+| `init [path]` | Initialize sandbox in project |
+| `check [path]` | Analyze settings, show conflicts and guarantees |
+| `status [path]` | Quick health check (ACTIVE/BROKEN/etc) |
+
+### What Gets Created
+
 - `.claude/hooks/sandbox-guard.py` - The enforcement hook
 - `.claude/settings.json` - Settings with hook registered
 
@@ -130,6 +145,19 @@ sys.exit(2)
 ```
 
 This is a **hard block** that works even with `--dangerously-skip-permissions`.
+
+## Settings Hierarchy
+
+Claude Code loads settings from multiple files (highest priority first):
+
+1. `.claude/settings.local.json` - Local overrides (not committed)
+2. `.claude/settings.json` - Project settings
+3. `~/.claude/settings.json` - Global user settings
+
+**Potential conflicts:**
+- Global hooks may interfere with project hooks
+- Local settings can override/disable project sandbox
+- Run `claude-sandbox check` to detect conflicts
 
 ## Known Issues
 
