@@ -57,6 +57,24 @@ Use **PreToolUse hooks with exit code 2** for hard blocks that work even in dang
 curl -fsSL https://raw.githubusercontent.com/Zereraz/claude-sandbox/main/install.sh | bash
 ```
 
+**Install specific version:**
+```bash
+# Latest stable release
+curl -fsSL .../install.sh | bash -s -- stable
+
+# Latest development (main branch)
+curl -fsSL .../install.sh | bash -s -- latest
+
+# Specific version
+curl -fsSL .../install.sh | bash -s -- 0.2.0
+```
+
+**Custom install location:**
+```bash
+CLAUDE_SANDBOX_DIR=/opt/claude-sandbox \
+curl -fsSL .../install.sh | bash
+```
+
 **Manual install:**
 ```bash
 git clone https://github.com/Zereraz/claude-sandbox.git ~/.claude-sandbox
@@ -67,6 +85,7 @@ export PATH="$PATH:$HOME/.claude-sandbox/bin"  # add to ~/.zshrc or ~/.bashrc
 - Claude Code >= 2.0.0 (run `claude --version` to check)
 - Python 3.10+
 - Bash
+- git, curl or wget
 
 ## Usage
 
@@ -91,6 +110,7 @@ claude-sandbox status
 | `init [path]` | Initialize sandbox in project |
 | `check [path]` | Analyze settings, show conflicts and guarantees |
 | `status [path]` | Quick health check (ACTIVE/BROKEN/etc) |
+| `remove [path]` | Remove sandbox from project |
 
 ### What Gets Created
 

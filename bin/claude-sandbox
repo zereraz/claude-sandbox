@@ -344,6 +344,36 @@ cmd_status() {
 }
 
 # ============================================================================
+# REMOVE COMMAND
+# ============================================================================
+cmd_remove() {
+    local TARGET_DIR="${1:-.}"
+    TARGET_DIR="$(realpath "$TARGET_DIR" 2>/dev/null || { cd "$TARGET_DIR" && pwd; })"
+
+    local PROJECT_SETTINGS="$TARGET_DIR/.claude/settings.json"
+    local HOOK_SCRIPT="$TARGET_DIR/.claude/hooks/sandbox-guard.py"
+
+    echo "Removing sandbox from $TARGET_DIR"
+
+    if [[ -f "$HOOK_SCRIPT" ]]; then
+        rm -f "$HOOK_SCRIPT"
+        echo -e "${GREEN}✓${NC} Removed hook script"
+    fi
+
+    # Remove hooks directory if empty
+    if [[ -d "$TARGET_DIR/.claude/hooks" ]] && [[ -z "$(ls -A "$TARGET_DIR/.claude/hooks")" ]]; then
+        rmdir "$TARGET_DIR/.claude/hooks"
+    fi
+
+    if [[ -f "$PROJECT_SETTINGS" ]]; then
+        echo -e "${YELLOW}!${NC} Settings file kept: $PROJECT_SETTINGS"
+        echo "  Remove manually if no longer needed"
+    fi
+
+    echo -e "${GREEN}✓${NC} Sandbox removed"
+}
+
+# ============================================================================
 # MAIN
 # ============================================================================
 cmd_help() {
@@ -355,6 +385,7 @@ cmd_help() {
     echo "  init   [path]  Initialize sandbox in project (default: current dir)"
     echo "  check  [path]  Analyze settings, show conflicts and guarantees"
     echo "  status [path]  Quick health check"
+    echo "  remove [path]  Remove sandbox from project"
     echo "  help           Show this help"
     echo ""
     echo "Examples:"
@@ -362,6 +393,7 @@ cmd_help() {
     echo "  claude-sandbox init ~/myproject  # Setup in specific directory"
     echo "  claude-sandbox check             # Analyze current directory"
     echo "  claude-sandbox status            # Quick status check"
+    echo "  claude-sandbox remove            # Remove from current directory"
 }
 
 case "${1:-help}" in
@@ -373,6 +405,9 @@ case "${1:-help}" in
         ;;
     status)
         cmd_status "${2:-.}"
+        ;;
+    remove|uninstall)
+        cmd_remove "${2:-.}"
         ;;
     help|--help|-h)
         cmd_help
