@@ -1,6 +1,6 @@
 [project]
 name = "claude-sandbox-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Working sandbox isolation for Claude Code using hooks"
 readme = "README.md"
 requires-python = ">=3.10"
