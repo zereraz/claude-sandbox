@@ -68,9 +68,9 @@ else:
 ALLOWED_EDIT_ROOTS = [PROJECT_ROOT]
 
 ALLOWED_BASH_PATHS = [
-    str(PROJECT_ROOT),
-    str(Path.home() / ".claude" / "projects"),
-    "/tmp",
+    str(PROJECT_ROOT.resolve()),
+    str((Path.home() / ".claude" / "projects").resolve()),
+    str(Path("/tmp").resolve()),  # /private/tmp on macOS
     "/dev",
 ]
 

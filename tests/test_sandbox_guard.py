@@ -1,8 +1,9 @@
 """
 Tests for the sandbox guard hook.
 
-Run with: uv run pytest tests/
+Run with: pytest tests/ -v
 """
+import importlib.util
 import json
 import os
 import sys
@@ -10,12 +11,22 @@ from pathlib import Path
 
 import pytest
 
-# Add the hooks directory to path so we can import the hook
+# Load the hook module (has hyphen in name, can't use regular import)
 HOOKS_DIR = Path(__file__).parent.parent / ".claude" / "hooks"
-sys.path.insert(0, str(HOOKS_DIR))
+HOOK_FILE = HOOKS_DIR / "sandbox-guard.py"
 
-# Import after adding to path
-import sandbox_guard
+def load_sandbox_guard():
+    """Load sandbox-guard.py as a module (fresh each time)."""
+    # Clear any cached version
+    sys.modules.pop("sandbox_guard", None)
+    spec = importlib.util.spec_from_file_location("sandbox_guard", HOOK_FILE)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sandbox_guard"] = module
+    spec.loader.exec_module(module)
+    return module
+
+# Load module
+sandbox_guard = load_sandbox_guard()
 
 
 class TestSandboxGuard:
@@ -27,10 +38,7 @@ class TestSandboxGuard:
         self.test_project_root = Path("/tmp/test-project")
         os.environ["HOOK_PROJECT_ROOT"] = str(self.test_project_root)
         # Reload module to pick up new env var
-        sys.modules.pop("sandbox_guard", None)
-        import importlib
-        sandbox_guard = importlib.reload(sandbox_guard)
-        self.sandbox_guard = sandbox_guard
+        self.sandbox_guard = load_sandbox_guard()
 
     def test_is_subpath_within_directory(self):
         """Test that subpath detection works for files within directory."""
@@ -182,7 +190,7 @@ class TestEdgeCases:
         os.environ["HOOK_PROJECT_ROOT"] = "/tmp/test-project"
         sys.modules.pop("sandbox_guard", None)
         import importlib
-        sandbox_guard = importlib.reload(sandbox_guard)
+        sandbox_guard = load_sandbox_guard()
 
         # Symlink within project - allowed
         assert sandbox_guard.is_allowed_edit("/tmp/test-project/link") is True
@@ -192,7 +200,7 @@ class TestEdgeCases:
         os.environ["HOOK_PROJECT_ROOT"] = "/tmp/test-project"
         sys.modules.pop("sandbox_guard", None)
         import importlib
-        sandbox_guard = importlib.reload(sandbox_guard)
+        sandbox_guard = load_sandbox_guard()
 
         # Relative path expands to absolute - this would be denied
         # because ../ goes outside project
@@ -206,7 +214,7 @@ class TestEdgeCases:
         os.environ["HOOK_PROJECT_ROOT"] = "/tmp/test-project"
         sys.modules.pop("sandbox_guard", None)
         import importlib
-        sandbox_guard = importlib.reload(sandbox_guard)
+        sandbox_guard = load_sandbox_guard()
 
         allowed, reason = sandbox_guard.is_allowed_bash("")
         assert allowed is True  # Empty command has no paths
@@ -216,27 +224,22 @@ class TestEdgeCases:
         os.environ["HOOK_PROJECT_ROOT"] = "/tmp/test-project"
         sys.modules.pop("sandbox_guard", None)
         import importlib
-        sandbox_guard = importlib.reload(sandbox_guard)
+        sandbox_guard = load_sandbox_guard()
 
         allowed, reason = sandbox_guard.is_allowed_bash("echo hello world")
         assert allowed is True
 
     def test_malformed_json_input(self):
-        """Test that malformed JSON input is handled gracefully."""
+        """Test that malformed JSON input is handled gracefully (exits 0)."""
         import io
         old_stdin = sys.stdin
         sys.stdin = io.StringIO("not valid json")
 
         try:
-            import contextlib
-            import importlib
-            sandbox_guard = importlib.reload(sandbox_guard)
-
-            f = io.StringIO()
-            with contextlib.redirect_stdout(f):
+            sandbox_guard = load_sandbox_guard()
+            # Should exit 0 when input is malformed (fail open)
+            with pytest.raises(SystemExit) as exc_info:
                 sandbox_guard.main()
-            result = json.loads(f.getvalue())
-            # Should allow when input is malformed (fail open)
-            assert result["permissionDecision"] == "allow"
+            assert exc_info.value.code == 0
         finally:
             sys.stdin = old_stdin
