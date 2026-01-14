@@ -154,8 +154,13 @@ cat > "$TARGET_DIR/.claude/settings.json" << EOF
   "permissions": {
     "allow": [
       "Edit(./**)",
+      "Edit($HOOK_PROJECT_ROOT/**)",
       "Write(./**)",
-      "Read"
+      "Write($HOOK_PROJECT_ROOT/**)",
+      "Read",
+      "Glob(*)",
+      "Grep(*)",
+      "WebSearch"
     ]
   },
   "hooks": {
