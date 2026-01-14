@@ -52,13 +52,21 @@ Use **PreToolUse hooks with exit code 2** for hard blocks that work even in dang
 
 ## Installation
 
+**Quick install (recommended):**
 ```bash
-# Clone this repo
-cd ~/Code/Zereraz/claude-sandbox
-
-# Add to PATH (add to your ~/.zshrc or ~/.bashrc)
-export PATH="$PATH:$HOME/Code/Zereraz/claude-sandbox/bin"
+curl -fsSL https://raw.githubusercontent.com/Zereraz/claude-sandbox/main/install.sh | bash
 ```
+
+**Manual install:**
+```bash
+git clone https://github.com/Zereraz/claude-sandbox.git ~/.claude-sandbox
+export PATH="$PATH:$HOME/.claude-sandbox/bin"  # add to ~/.zshrc or ~/.bashrc
+```
+
+**Requirements:**
+- Claude Code >= 2.0.0 (run `claude --version` to check)
+- Python 3.10+
+- Bash
 
 ## Usage
 
